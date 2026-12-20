@@ -1,0 +1,21 @@
+orderNumber,customerName,phone,email,address,city,state,pincode,weightKg,volumeCbm,valueCurrency,priority,isCod,codAmount,penaltyPerHour,maxPenalty
+ORD-001,Ramesh Kumar,9876543210,ramesh@email.com,"12 MG Road, Andheri West",Mumbai,Maharashtra,400053,25.5,0.08,4500,HIGH,false,0,150,1500
+ORD-002,Priya Sharma,9876543211,priya@email.com,"45 Linking Road, Bandra",Mumbai,Maharashtra,400050,12.0,0.05,2200,MEDIUM,true,2200,100,800
+ORD-003,Suresh Patel,9876543212,suresh@email.com,"78 Juhu Tara Road, Juhu",Mumbai,Maharashtra,400049,8.5,0.03,1800,LOW,false,0,50,400
+ORD-004,Anita Singh,9876543213,anita@email.com,"23 Pali Hill, Bandra West",Mumbai,Maharashtra,400050,45.0,0.15,8900,URGENT,false,0,300,3000
+ORD-005,Vikram Mehta,9876543214,vikram@email.com,"56 Versova Road, Andheri",Mumbai,Maharashtra,400061,18.5,0.06,3200,HIGH,true,3200,200,2000
+ORD-006,Deepa Nair,9876543215,deepa@email.com,"89 Oshiwara, Jogeshwari",Mumbai,Maharashtra,400102,30.0,0.10,5500,MEDIUM,false,0,100,1000
+ORD-007,Rahul Gupta,9876543216,rahul@email.com,"34 Powai Lake Road, Powai",Mumbai,Maharashtra,400076,22.0,0.07,4100,HIGH,false,0,150,1500
+ORD-008,Meena Joshi,9876543217,meena@email.com,"67 Goregaon East, Mumbai",Mumbai,Maharashtra,400063,15.0,0.05,2800,MEDIUM,true,2800,80,800
+ORD-009,Arun Reddy,9876543218,arun@email.com,"90 Malad West, Mumbai",Mumbai,Maharashtra,400064,35.5,0.12,6700,HIGH,false,0,200,2000
+ORD-010,Sunita Rao,9876543219,sunita@email.com,"12 Kandivali West, Mumbai",Mumbai,Maharashtra,400067,20.0,0.07,3800,MEDIUM,false,0,100,1000
+ORD-011,Rajesh Iyer,9876543220,rajesh@email.com,"45 Borivali East, Mumbai",Mumbai,Maharashtra,400066,28.0,0.09,5200,URGENT,true,5200,250,2500
+ORD-012,Kavita Desai,9876543221,kavita@email.com,"78 Dahisar East, Mumbai",Mumbai,Maharashtra,400068,10.5,0.04,1900,LOW,false,0,50,500
+ORD-013,Mohit Shah,9876543222,mohit@email.com,"23 Mira Road, Thane",Thane,Maharashtra,401107,42.0,0.14,7800,HIGH,false,0,200,2000
+ORD-014,Rekha Verma,9876543223,rekha@email.com,"56 Vasai East, Vasai",Vasai,Maharashtra,401202,16.0,0.06,3000,MEDIUM,true,3000,100,1000
+ORD-015,Sanjay Tiwari,9876543224,sanjay@email.com,"89 Nalasopara East, Palghar",Palghar,Maharashtra,401209,50.0,0.16,9500,URGENT,false,0,350,3500
+ORD-016,Pooja Kapoor,9876543225,pooja@email.com,"34 Andheri East, Mumbai",Mumbai,Maharashtra,400069,14.0,0.05,2500,MEDIUM,false,0,75,750
+ORD-017,Amit Mishra,9876543226,amit@email.com,"67 Kurla West, Mumbai",Mumbai,Maharashtra,400070,38.0,0.13,7100,HIGH,true,7100,220,2200
+ORD-018,Neha Jain,9876543227,neha@email.com,"90 Ghatkopar East, Mumbai",Mumbai,Maharashtra,400077,11.0,0.04,2000,LOW,false,0,50,500
+ORD-019,Vivek Kumar,9876543228,vivek@email.com,"12 Vikhroli West, Mumbai",Mumbai,Maharashtra,400083,26.5,0.09,4900,HIGH,false,0,150,1500
+ORD-020,Shilpa Bose,9876543229,shilpa@email.com,"45 Mulund West, Mumbai",Mumbai,Maharashtra,400080,19.0,0.06,3500,MEDIUM,true,3500,100,1000

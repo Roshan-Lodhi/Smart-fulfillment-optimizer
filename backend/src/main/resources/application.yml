@@ -1,0 +1,93 @@
+server:
+  port: 8080
+  servlet:
+    context-path: /
+
+spring:
+  application:
+    name: smart-fulfillment-optimizer
+
+  data:
+    mongodb:
+      uri: mongodb://localhost:27017/sfo_db
+      database: sfo_db
+
+    redis:
+      host: localhost
+      port: 6379
+      timeout: 5000ms
+      # password: yourpassword   # Uncomment if Redis has auth
+
+  cache:
+    type: simple
+
+  mail:
+    host: smtp.gmail.com
+    port: 587
+    username: ${MAIL_USERNAME:your-email@gmail.com}
+    password: ${MAIL_PASSWORD:your-app-password}
+    properties:
+      mail.smtp.auth: true
+      mail.smtp.starttls.enable: true
+
+  servlet:
+    multipart:
+      max-file-size: 50MB
+      max-request-size: 50MB
+
+  web:
+    resources:
+      add-mappings: false
+
+# JWT Configuration
+jwt:
+  secret: ${JWT_SECRET:SFO-Super-Secret-Key-2024-Enterprise-Logistics-Platform-Very-Long-Key}
+  expiration: 86400000       # 24 hours
+  refresh-expiration: 604800000  # 7 days
+
+# OSRM Public Routing API
+osrm:
+  base-url: https://router.project-osrm.org
+  timeout: 30000
+
+# Nominatim Geocoding API
+nominatim:
+  base-url: https://nominatim.openstreetmap.org
+  user-agent: SmartFulfillmentOptimizer/1.0
+  timeout: 10000
+  rate-limit-ms: 1100  # Nominatim requires 1 request/sec max
+
+# Optimization Engine Configuration
+optimization:
+  tsp:
+    max-stops-for-exact: 15     # Use Held-Karp if stops <= 15, else Nearest Neighbor + 2-Opt
+    max-iterations-2opt: 1000
+  knapsack:
+    max-items: 500
+
+# Logging
+logging:
+  level:
+    com.sfo: DEBUG
+    org.springframework.security: INFO
+    org.springframework.data.mongodb: INFO
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss} [%thread] %-5level %logger{36} - %msg%n"
+
+# Swagger / OpenAPI
+springdoc:
+  api-docs:
+    path: /api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+    operations-sorter: method
+
+# Management / Actuator
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    health:
+      show-details: always
