@@ -12,6 +12,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Route,
+  Sliders,
 } from 'lucide-react'
 import clsx from 'clsx'
 
@@ -20,6 +21,7 @@ const navItems = [
   { icon: ClipboardList,  label: 'Orders',         to: '/manager-dashboard/orders' },
   { icon: Truck,          label: 'Vehicles',        to: '/manager-dashboard/vehicles' },
   { icon: Route,          label: 'Route Planning',  to: '/manager-dashboard/route-planning' },
+  { icon: Sliders,        label: 'Simulator',       to: '/manager-dashboard/simulator' },
   { icon: Settings,       label: 'Settings',        to: '/manager-dashboard/settings' },
 ]
 

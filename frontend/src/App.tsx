@@ -27,6 +27,7 @@ const ManagerOverview  = lazy(() => import('./features/manager/pages/ManagerOver
 const OrdersPage       = lazy(() => import('./features/manager/pages/OrdersPage'))
 const VehiclesPage     = lazy(() => import('./features/manager/pages/VehiclesPage'))
 const RoutePlannerPage = lazy(() => import('./features/manager/pages/RoutePlannerPage'))
+const SimulationPage   = lazy(() => import('./features/manager/pages/SimulationPage'))
 const SettingsPage     = lazy(() => import('./features/manager/pages/SettingsPage'))
 
 // ─── Legacy Internal App (behind MainLayout) ──────────────────────────────────
@@ -126,6 +127,7 @@ function App() {
               <Route path="orders"        element={<OrdersPage />} />
               <Route path="vehicles"      element={<VehiclesPage />} />
               <Route path="route-planning" element={<RoutePlannerPage />} />
+              <Route path="simulator"     element={<SimulationPage />} />
               <Route path="settings"      element={<SettingsPage />} />
             </Route>
 

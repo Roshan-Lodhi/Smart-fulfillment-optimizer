@@ -13,6 +13,7 @@ const routeTitles: Record<string, { title: string; subtitle: string }> = {
   '/manager-dashboard/orders':        { title: 'Orders',        subtitle: 'Manage and track orders' },
   '/manager-dashboard/vehicles':      { title: 'Vehicles',      subtitle: 'Fleet management' },
   '/manager-dashboard/route-planning':{ title: 'Route Planner', subtitle: 'Optimize delivery routes' },
+  '/manager-dashboard/simulator':     { title: 'What-If Simulator', subtitle: 'Scenario modeling & sensitivity analysis' },
   '/manager-dashboard/settings':      { title: 'Settings',      subtitle: 'Portal configuration' },
 }
 
