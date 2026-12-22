@@ -23,11 +23,8 @@ const DriverPortal: React.FC = () => {
       {/* ── Sidebar (desktop persistent + mobile drawer) ────────────────────── */}
       <div
         className={clsx(
-          'fixed top-0 left-0 h-full z-40 transition-transform duration-300',
-          // desktop: always visible
-          'lg:translate-x-0',
-          // mobile: slide in/out
-          mobileSidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
+          'lg:block',
+          mobileSidebarOpen ? 'block' : 'hidden'
         )}
       >
         <DriverSidebar

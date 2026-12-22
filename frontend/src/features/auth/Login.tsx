@@ -2,6 +2,7 @@ import React, { useState } from 'react'
 import { Link, useNavigate, useLocation } from 'react-router-dom'
 import { Package, Mail, Lock, Eye, EyeOff, ArrowRight, AlertCircle, Loader2 } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
+import ApiModeBadge from '../../components/common/ApiModeBadge'
 
 const Login: React.FC = () => {
   const { login, getRoleDashboard } = useAuth()
@@ -45,10 +46,10 @@ const Login: React.FC = () => {
   }
 
   const quickLogins = [
-    { label: 'Admin', email: 'admin@sfo.com', password: 'admin123', color: 'violet' },
-    { label: 'Manager', email: 'manager@sfo.com', password: 'manager123', color: 'blue' },
-    { label: 'Driver', email: 'driver@sfo.com', password: 'driver123', color: 'sky' },
-    { label: 'Customer', email: 'customer@sfo.com', password: 'customer123', color: 'indigo' },
+    { label: 'Admin', email: 'admin@sfo.com', password: 'Password@123', color: 'violet' },
+    { label: 'Manager', email: 'manager@sfo.com', password: 'Password@123', color: 'blue' },
+    { label: 'Driver', email: 'driver@sfo.com', password: 'Password@123', color: 'sky' },
+    { label: 'Customer', email: 'customer@sfo.com', password: 'Password@123', color: 'indigo' },
   ]
 
   return (
@@ -73,6 +74,9 @@ const Login: React.FC = () => {
             </Link>
             <h1 className="text-2xl font-bold text-slate-900 mb-1">Welcome back</h1>
             <p className="text-sm text-slate-500">Sign in to your SFO account</p>
+            <div className="mt-3 flex justify-center">
+              <ApiModeBadge tone="light" />
+            </div>
           </div>
 
           {/* Quick Login Buttons */}

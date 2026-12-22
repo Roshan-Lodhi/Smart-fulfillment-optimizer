@@ -7,6 +7,7 @@ import {
   Settings, Bookmark, CheckCircle2,
 } from 'lucide-react'
 import CustomerDashboardPage from './pages/CustomerDashboardPage'
+import ApiModeBadge from '../../components/common/ApiModeBadge'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -319,7 +320,10 @@ const ProfileDropdown: React.FC = () => {
         </button>
 
         {open && (
-          <div className="absolute right-0 top-full mt-2 w-56 bg-dark-800/95 backdrop-blur-xl border border-white/10 rounded-2xl shadow-2xl shadow-black/40 overflow-hidden z-[6000] animate-fade-in">
+          <div
+            className="absolute right-0 top-full mt-2 w-56 bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl shadow-black/60 overflow-hidden z-[6000]"
+            style={{ backgroundColor: '#0f172a' }}
+          >
             {/* User info header */}
             <div className="p-3.5 border-b border-white/10">
               <div className="flex items-center gap-3">
@@ -454,6 +458,7 @@ const CustomerNavbar: React.FC<CustomerNavbarProps> = ({
 
         {/* Right: Notifications + Profile */}
         <div className="flex items-center gap-2">
+          <ApiModeBadge tone="dark" />
           <NotificationsDropdown />
           <ProfileDropdown />
         </div>
@@ -482,7 +487,10 @@ const CustomerNavbar: React.FC<CustomerNavbarProps> = ({
 
 // ─── Greeting Banner ──────────────────────────────────────────────────────────
 
-const GreetingBanner: React.FC = () => {
+const GreetingBanner: React.FC<{ activeCount: number; pastCount: number }> = ({
+  activeCount,
+  pastCount,
+}) => {
   const { user } = useAuth()
   const firstName = user?.name?.split(' ')[0] ?? 'there'
 
@@ -516,11 +524,11 @@ const GreetingBanner: React.FC = () => {
 
         <div className="flex items-center gap-3">
           <div className="bg-white/15 backdrop-blur-sm rounded-xl px-4 py-3 border border-white/20 text-center min-w-[80px]">
-            <p className="text-2xl font-bold text-white">1</p>
+            <p className="text-2xl font-bold text-white">{activeCount}</p>
             <p className="text-indigo-200 text-xs mt-0.5">Active</p>
           </div>
           <div className="bg-white/15 backdrop-blur-sm rounded-xl px-4 py-3 border border-white/20 text-center min-w-[80px]">
-            <p className="text-2xl font-bold text-white">6</p>
+            <p className="text-2xl font-bold text-white">{pastCount}</p>
             <p className="text-indigo-200 text-xs mt-0.5">Past Orders</p>
           </div>
         </div>
@@ -534,6 +542,7 @@ const GreetingBanner: React.FC = () => {
 const CustomerPortal: React.FC = () => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [supportOpen, setSupportOpen] = useState(false)
+  const [orderCounts, setOrderCounts] = useState({ active: 1, past: 6 })
 
   // Smooth-scroll to the active order section
   const scrollToOrders = useCallback(() => {
@@ -556,8 +565,8 @@ const CustomerPortal: React.FC = () => {
       />
 
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8">
-        <GreetingBanner />
-        <CustomerDashboardPage />
+        <GreetingBanner activeCount={orderCounts.active} pastCount={orderCounts.past} />
+        <CustomerDashboardPage onCountsLoaded={setOrderCounts} />
       </main>
     </div>
   )

@@ -4,7 +4,7 @@ import L from 'leaflet'
 import {
   Package, Clock, Weight, Box, CheckCircle2, Circle, Truck,
   Phone, Star, FileText, Download, ChevronRight, ChevronUp,
-  Navigation, MapPin, User, ShieldCheck, XCircle, X,
+  Navigation, MapPin, User, ShieldCheck, XCircle, X, Search, Loader2,
 } from 'lucide-react'
 import {
   MOCK_ACTIVE_ORDER,
@@ -12,9 +12,16 @@ import {
   MOCK_PAST_ORDERS,
   STAGE_ORDER,
   getStageIndex,
+  type ActiveOrder,
   type OrderStatus,
   type PastOrder,
 } from '../customerData'
+import {
+  BackendOrder,
+  extractApiErrorMessage,
+  isNetworkError,
+  ordersApi,
+} from '../../../services/api'
 import 'leaflet/dist/leaflet.css'
 
 // ─── Fix Leaflet default icon issue ──────────────────────────────────────────
@@ -214,8 +221,13 @@ const StatusTimeline: React.FC<{ currentStatus: OrderStatus }> = ({ currentStatu
 
 // ─── Active Order Card ────────────────────────────────────────────────────────
 
-const ActiveOrderCard: React.FC = () => {
-  const order = MOCK_ACTIVE_ORDER
+const ActiveOrderCard: React.FC<{ order: ActiveOrder }> = ({ order }) => {
+  const statusLabelMap: Record<OrderStatus, string> = {
+    placed: 'Order Placed',
+    processing: 'Processing at Warehouse',
+    out_for_delivery: 'Out for Delivery',
+    delivered: 'Delivered',
+  }
 
   return (
     <div className="bg-white rounded-2xl shadow-lg shadow-slate-200/60 border border-slate-100 overflow-hidden">
@@ -231,7 +243,7 @@ const ActiveOrderCard: React.FC = () => {
         </div>
         <div className="flex items-center gap-2.5 bg-white/15 backdrop-blur-sm rounded-xl px-4 py-2.5 border border-white/20 self-start sm:self-auto">
           <div className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
-          <span className="text-white font-semibold text-sm">Out for Delivery</span>
+          <span className="text-white font-semibold text-sm">{statusLabelMap[order.currentStatus]}</span>
         </div>
       </div>
 
@@ -473,15 +485,15 @@ const StatusBadge: React.FC<{ status: PastOrder['status'] }> = ({ status }) => {
   )
 }
 
-const OrderHistorySection: React.FC = () => {
+const OrderHistorySection: React.FC<{ orders: PastOrder[] }> = ({ orders }) => {
   // Show only first 2 by default; "View All" expands to all
   const DEFAULT_VISIBLE = 2
   const [showAll, setShowAll] = useState(false)
   const [toastOrderId, setToastOrderId] = useState<string | null>(null)
 
   const visibleOrders: PastOrder[] = showAll
-    ? MOCK_PAST_ORDERS
-    : MOCK_PAST_ORDERS.slice(0, DEFAULT_VISIBLE)
+    ? orders
+    : orders.slice(0, DEFAULT_VISIBLE)
 
   const handleDownloadInvoice = useCallback((orderId: string) => {
     setToastOrderId(orderId)
@@ -522,7 +534,7 @@ const OrderHistorySection: React.FC = () => {
             <div>
               <h2 className="text-base font-bold text-slate-800">Order History</h2>
               <p className="text-xs text-slate-400">
-                {showAll ? MOCK_PAST_ORDERS.length : DEFAULT_VISIBLE} of {MOCK_PAST_ORDERS.length} orders shown
+                {Math.min(showAll ? orders.length : DEFAULT_VISIBLE, orders.length)} of {orders.length} orders shown
               </p>
             </div>
           </div>
@@ -609,17 +621,18 @@ const OrderHistorySection: React.FC = () => {
         {/* Show more/less footer */}
         <div
           className={`flex items-center justify-center px-6 py-4 border-t border-slate-100 bg-slate-50/50 transition-all duration-200 ${
-            MOCK_PAST_ORDERS.length <= DEFAULT_VISIBLE ? 'hidden' : ''
+            orders.length <= DEFAULT_VISIBLE ? 'hidden' : ''
           }`}
         >
           <button
+            type="button"
             onClick={() => setShowAll(prev => !prev)}
             className="flex items-center gap-2 text-sm font-semibold text-indigo-600 hover:text-indigo-700 transition-colors"
           >
             {showAll ? (
               <><ChevronUp className="w-4 h-4" /> Show less orders</>
             ) : (
-              <><ChevronRight className="w-4 h-4" /> View all {MOCK_PAST_ORDERS.length} orders</>
+              <><ChevronRight className="w-4 h-4" /> View all {orders.length} orders</>
             )}
           </button>
         </div>
@@ -644,19 +657,254 @@ const SectionHeader: React.FC<{ icon: React.ReactNode; title: string; subtitle?:
   </div>
 )
 
+// ─── Backend Order Mappers ───────────────────────────────────────────────────
+
+function mapBackendStatusToStage(status: BackendOrder['status']): OrderStatus {
+  switch (status) {
+    case 'PENDING':
+      return 'placed'
+    case 'PACKED':
+      return 'processing'
+    case 'OUT_FOR_DELIVERY':
+      return 'out_for_delivery'
+    case 'DELIVERED':
+    default:
+      return 'delivered'
+  }
+}
+
+function toActiveOrder(order: BackendOrder): ActiveOrder {
+  const customerLat = order.latitude || MOCK_ACTIVE_ORDER.customerLat
+  const customerLng = order.longitude || MOCK_ACTIVE_ORDER.customerLng
+  return {
+    trackingId: order.trackingCode,
+    eta: order.dueBy || 'Today',
+    etaDate: order.createdAt
+      ? new Date(order.createdAt).toLocaleDateString()
+      : 'Scheduled Today',
+    packageWeight: `${order.weight} kg`,
+    packageVolume: `${order.volume} m³`,
+    packageDescription: order.address,
+    currentStatus: mapBackendStatusToStage(order.status),
+    stages: MOCK_ACTIVE_ORDER.stages,
+    customerLat,
+    customerLng,
+    truckLat: order.status === 'DELIVERED' ? customerLat : customerLat - 0.025,
+    truckLng: order.status === 'DELIVERED' ? customerLng : customerLng - 0.032,
+  }
+}
+
+function toPastOrder(order: BackendOrder): PastOrder {
+  return {
+    id: order.id,
+    orderId: order.trackingCode,
+    date: order.createdAt
+      ? new Date(order.createdAt).toLocaleDateString('en-IN', {
+          month: 'short',
+          day: 'numeric',
+          year: 'numeric',
+        })
+      : 'Recent',
+    description: order.address,
+    weight: `${order.weight} kg`,
+    status: order.status === 'CANCELLED' ? 'Cancelled' : 'Delivered',
+    amount: `₹${Math.round(order.value).toLocaleString()}`,
+  }
+}
+
 // ─── Main Dashboard Page ──────────────────────────────────────────────────────
 
-const CustomerDashboardPage: React.FC = () => {
+interface CustomerDashboardPageProps {
+  onCountsLoaded?: (counts: { active: number; past: number }) => void
+}
+
+const CustomerDashboardPage: React.FC<CustomerDashboardPageProps> = ({ onCountsLoaded }) => {
+  const [activeOrder, setActiveOrder] = useState<ActiveOrder>(MOCK_ACTIVE_ORDER)
+  const [activeOtp, setActiveOtp] = useState<string | null>(null)
+  const [pastOrders, setPastOrders] = useState<PastOrder[]>(MOCK_PAST_ORDERS)
+  const [loading, setLoading] = useState(true)
+
+  // Tracking search bar state
+  const [trackCode, setTrackCode] = useState('')
+  const [trackingLoading, setTrackingLoading] = useState(false)
+  const [trackingError, setTrackingError] = useState<string | null>(null)
+  const [trackedResult, setTrackedResult] = useState<ActiveOrder | null>(null)
+
+  useEffect(() => {
+    let mounted = true
+    const loadOrders = async () => {
+      try {
+        const list = await ordersApi.list()
+        if (!mounted || list.length === 0) return
+
+        const activeCandidate =
+          list.find(o => o.status === 'OUT_FOR_DELIVERY') ??
+          list.find(o => o.status === 'PACKED' || o.status === 'PENDING') ??
+          list[0]
+
+        setActiveOrder(toActiveOrder(activeCandidate))
+        setActiveOtp(activeCandidate.otp ?? null)
+
+        const activeCount = list.filter(
+          o => o.status !== 'DELIVERED' && o.status !== 'CANCELLED'
+        ).length
+        const historyList = list
+          .filter(o => o.status === 'DELIVERED' || o.status === 'CANCELLED')
+          .map(toPastOrder)
+        if (historyList.length > 0) {
+          setPastOrders(historyList)
+        }
+        onCountsLoaded?.({ active: Math.max(activeCount, activeCandidate ? 1 : 0), past: historyList.length })
+      } catch {
+        // Fallback smoothly to MOCK_ACTIVE_ORDER and MOCK_PAST_ORDERS in Demo Mode
+      } finally {
+        if (mounted) setLoading(false)
+      }
+    }
+
+    loadOrders()
+    return () => {
+      mounted = false
+    }
+  }, [onCountsLoaded])
+
+  const handleTrackSearch = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const code = trackCode.trim()
+    if (!code) return
+
+    setTrackingLoading(true)
+    setTrackingError(null)
+    setTrackedResult(null)
+
+    try {
+      const found = await ordersApi.track(code)
+      const mapped = toActiveOrder(found)
+      setTrackedResult(mapped)
+      setActiveOrder(mapped)
+      setActiveOtp(found.otp ?? null)
+    } catch (err) {
+      if (isNetworkError(err)) {
+        const normalized = code.toUpperCase()
+        if (MOCK_ACTIVE_ORDER.trackingId.toUpperCase().includes(normalized)) {
+          setTrackedResult(MOCK_ACTIVE_ORDER)
+        } else {
+          const pastMatch = MOCK_PAST_ORDERS.find(p =>
+            p.orderId.toUpperCase().includes(normalized)
+          )
+          if (pastMatch) {
+            setTrackedResult({
+              trackingId: pastMatch.orderId,
+              eta: pastMatch.status,
+              etaDate: pastMatch.date,
+              packageWeight: pastMatch.weight,
+              packageVolume: '0.45 m³',
+              packageDescription: pastMatch.description,
+              currentStatus: 'delivered',
+              stages: MOCK_ACTIVE_ORDER.stages,
+              customerLat: MOCK_ACTIVE_ORDER.customerLat,
+              customerLng: MOCK_ACTIVE_ORDER.customerLng,
+              truckLat: MOCK_ACTIVE_ORDER.customerLat,
+              truckLng: MOCK_ACTIVE_ORDER.customerLng,
+            })
+          } else {
+            setTrackingError(`No shipment found matching "${code}" in Demo Mode.`)
+          }
+        }
+      } else {
+        setTrackingError(extractApiErrorMessage(err, `Tracking code "${code}" not found.`))
+      }
+    } finally {
+      setTrackingLoading(false)
+    }
+  }
+
   return (
     <div className="space-y-8 pb-12">
+      {/* ── Tracking Search Bar ── */}
+      <form
+        onSubmit={handleTrackSearch}
+        className="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row gap-3 items-stretch sm:items-center shadow-lg"
+      >
+        <div className="relative flex-1">
+          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            id="customer-track-input"
+            type="text"
+            value={trackCode}
+            onChange={e => setTrackCode(e.target.value)}
+            placeholder="Track any shipment by code (e.g., SFO-TRK-1001)…"
+            className="w-full pl-10 pr-4 py-2.5 bg-slate-800 border border-slate-700 rounded-xl text-sm text-white placeholder-slate-400 outline-none focus:border-indigo-500"
+          />
+        </div>
+        <button
+          id="customer-track-btn"
+          type="submit"
+          disabled={trackingLoading}
+          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-indigo-500 to-violet-600 hover:from-indigo-400 hover:to-violet-500 text-white text-sm font-semibold shadow-lg shadow-indigo-500/25 transition-all disabled:opacity-60"
+        >
+          {trackingLoading ? (
+            <>
+              <Loader2 className="w-4 h-4 animate-spin" />
+              Tracking…
+            </>
+          ) : (
+            <>
+              <Search className="w-4 h-4" />
+              Track Shipment
+            </>
+          )}
+        </button>
+      </form>
+
+      {trackingError && (
+        <div className="px-4 py-3 rounded-xl bg-red-500/15 border border-red-500/30 text-sm text-red-200 flex items-center justify-between">
+          <span>{trackingError}</span>
+          <button
+            type="button"
+            onClick={() => setTrackingError(null)}
+            className="text-red-300 hover:text-white"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {trackedResult && (
+        <div className="px-4 py-3 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-sm text-emerald-200 flex flex-wrap items-center justify-between gap-2">
+          <span>
+            Loaded tracking details for <strong className="font-mono text-white">{trackedResult.trackingId}</strong> — ETA {trackedResult.eta}
+          </span>
+          {activeOtp && (
+            <span className="px-2.5 py-0.5 rounded-full bg-white/10 text-xs font-bold text-white">
+              Delivery OTP: {activeOtp}
+            </span>
+          )}
+        </div>
+      )}
+
       {/* ── Active Order Section ── */}
       <section id="active-order-section">
-        <SectionHeader
-          icon={<Package className="w-5 h-5" />}
-          title="Active Shipment"
-          subtitle="Real-time status of your current order"
-        />
-        <ActiveOrderCard />
+        <div className="flex items-center justify-between gap-2">
+          <SectionHeader
+            icon={<Package className="w-5 h-5" />}
+            title="Active Shipment"
+            subtitle="Real-time status of your current order"
+          />
+          {activeOtp && (
+            <span className="mb-4 px-3 py-1 rounded-full bg-indigo-500/20 border border-indigo-400/30 text-xs font-bold text-indigo-200">
+              Delivery OTP: {activeOtp}
+            </span>
+          )}
+        </div>
+        {loading ? (
+          <div className="bg-white rounded-2xl p-8 border border-slate-100 shadow-lg flex items-center justify-center gap-3 text-slate-500 text-sm">
+            <Loader2 className="w-5 h-5 animate-spin text-indigo-600" />
+            Loading your shipments…
+          </div>
+        ) : (
+          <ActiveOrderCard order={activeOrder} />
+        )}
       </section>
 
       {/* ── Map & Driver Split ── */}
@@ -676,7 +924,14 @@ const CustomerDashboardPage: React.FC = () => {
           title="Order History & Invoices"
           subtitle="All your past orders and downloadable invoices"
         />
-        <OrderHistorySection />
+        {loading ? (
+          <div className="bg-white rounded-2xl p-6 border border-slate-100 shadow-lg text-sm text-slate-500 flex items-center gap-2">
+            <Loader2 className="w-4 h-4 animate-spin text-indigo-600" />
+            Loading order history…
+          </div>
+        ) : (
+          <OrderHistorySection orders={pastOrders} />
+        )}
       </section>
     </div>
   )

@@ -2,6 +2,7 @@ import React from 'react'
 import { Menu, Bell, Power } from 'lucide-react'
 import { useAuth } from '../../../context/AuthContext'
 import clsx from 'clsx'
+import ApiModeBadge from '../../../components/common/ApiModeBadge'
 
 interface DriverNavbarProps {
   onMenuToggle: () => void
@@ -34,6 +35,8 @@ const DriverNavbar: React.FC<DriverNavbarProps> = ({ onMenuToggle, isOnline, onS
 
       {/* Right */}
       <div className="flex items-center gap-2 sm:gap-3">
+        <ApiModeBadge tone="dark" />
+
         {/* Online / Offline toggle */}
         <button
           id="driver-status-toggle"

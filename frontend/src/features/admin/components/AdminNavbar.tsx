@@ -14,6 +14,7 @@ import {
 } from 'lucide-react'
 import { useAuth } from '../../../context/AuthContext'
 import { AdminNotification, AdminTabId, INITIAL_NOTIFICATIONS } from '../adminData'
+import ApiModeBadge from '../../../components/common/ApiModeBadge'
 
 interface AdminNavbarProps {
   activeTab: AdminTabId
@@ -123,6 +124,8 @@ const AdminNavbar: React.FC<AdminNavbarProps> = ({
 
       {/* Right: Notification Bell & Profile Dropdown */}
       <div className="flex items-center gap-2 sm:gap-3">
+        <ApiModeBadge tone="dark" />
+
         {/* Notifications Dropdown */}
         <div className="relative" ref={notifRef}>
           <button

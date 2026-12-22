@@ -6,7 +6,7 @@ import clsx from 'clsx'
 interface ProofOfDeliveryModalProps {
   stop: DeliveryStop
   onClose: () => void
-  onConfirm: (otp: string, hasPhoto: boolean) => void
+  onConfirm: (otp: string, hasPhoto: boolean) => Promise<void> | void
 }
 
 const ProofOfDeliveryModal: React.FC<ProofOfDeliveryModalProps> = ({
@@ -76,9 +76,15 @@ const ProofOfDeliveryModal: React.FC<ProofOfDeliveryModalProps> = ({
     }
 
     setIsSubmitting(true)
-    await new Promise(res => setTimeout(res, 1200))
-    setIsSubmitting(false)
-    onConfirm(otpValue, !!photoPreview)
+    setErrors({})
+    try {
+      await onConfirm(otpValue, !!photoPreview)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Invalid delivery OTP. Please try again.'
+      setErrors({ otp: msg })
+    } finally {
+      setIsSubmitting(false)
+    }
   }
 
   const otpComplete = otp.every(v => v !== '')

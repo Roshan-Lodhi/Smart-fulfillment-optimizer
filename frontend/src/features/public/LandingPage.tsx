@@ -21,7 +21,10 @@ import {
   Mail,
   MapPin,
   Phone,
+  Search,
+  Loader2,
 } from 'lucide-react'
+import { BackendOrder, extractApiErrorMessage, isNetworkError, ordersApi } from '../../services/api'
 
 // ─── Navbar ───────────────────────────────────────────────────────────────────
 
@@ -118,6 +121,50 @@ const PublicNavbar: React.FC = () => {
 // ─── Hero ─────────────────────────────────────────────────────────────────────
 
 const HeroSection: React.FC = () => {
+  const [trackCode, setTrackCode] = useState('')
+  const [tracking, setTracking] = useState(false)
+  const [trackedOrder, setTrackedOrder] = useState<BackendOrder | null>(null)
+  const [trackError, setTrackError] = useState<string | null>(null)
+
+  const handlePublicTrack = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const code = trackCode.trim()
+    if (!code) return
+    setTracking(true)
+    setTrackError(null)
+    setTrackedOrder(null)
+    try {
+      const order = await ordersApi.track(code)
+      setTrackedOrder(order)
+    } catch (err) {
+      if (isNetworkError(err)) {
+        if (code.toUpperCase().includes('1001') || code.toUpperCase().includes('8842')) {
+          setTrackedOrder({
+            id: 'demo-track-1',
+            trackingCode: code.toUpperCase(),
+            customerName: 'Priya Mehta',
+            customerEmail: '',
+            address: '14 Marine Drive, Colaba, Mumbai',
+            latitude: 18.9067,
+            longitude: 72.8147,
+            weight: 18.5,
+            volume: 0.24,
+            value: 10500,
+            penalty: 2200,
+            dueBy: '12:30 PM',
+            status: 'OUT_FOR_DELIVERY',
+          })
+        } else {
+          setTrackError(`Demo Mode: try tracking code "SFO-TRK-1001".`)
+        }
+      } else {
+        setTrackError(extractApiErrorMessage(err, `Order "${code}" not found.`))
+      }
+    } finally {
+      setTracking(false)
+    }
+  }
+
   return (
     <section
       id="home"
@@ -169,6 +216,48 @@ const HeroSection: React.FC = () => {
             </div>
             Watch Demo
           </button>
+        </div>
+
+        {/* Public Shipment Tracker */}
+        <div className="mt-8 max-w-xl mx-auto">
+          <form
+            onSubmit={handlePublicTrack}
+            className="flex items-center gap-2 p-1.5 bg-white border border-slate-200 rounded-2xl shadow-lg shadow-slate-200/60"
+          >
+            <Search className="w-4 h-4 text-slate-400 ml-3 flex-shrink-0" />
+            <input
+              id="public-track-input"
+              type="text"
+              value={trackCode}
+              onChange={e => setTrackCode(e.target.value)}
+              placeholder="Track shipment (e.g., SFO-TRK-1001)…"
+              className="flex-1 bg-transparent px-2 py-2 text-sm text-slate-800 placeholder-slate-400 outline-none"
+            />
+            <button
+              id="public-track-btn"
+              type="submit"
+              disabled={tracking}
+              className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition-colors flex items-center gap-1.5"
+            >
+              {tracking ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Track'}
+            </button>
+          </form>
+
+          {trackError && (
+            <p className="mt-2 text-xs font-medium text-red-600">{trackError}</p>
+          )}
+          {trackedOrder && (
+            <div className="mt-3 p-3.5 bg-white border border-blue-200 rounded-2xl shadow-md text-left flex items-center justify-between gap-3">
+              <div>
+                <p className="text-xs font-mono font-bold text-blue-700">{trackedOrder.trackingCode}</p>
+                <p className="text-sm font-semibold text-slate-800">{trackedOrder.address}</p>
+                <p className="text-xs text-slate-500">ETA / Due: {trackedOrder.dueBy}</p>
+              </div>
+              <span className="px-3 py-1 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                {trackedOrder.status.replace(/_/g, ' ')}
+              </span>
+            </div>
+          )}
         </div>
 
         {/* Social Proof */}

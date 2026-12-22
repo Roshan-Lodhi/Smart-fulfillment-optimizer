@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { MapContainer, TileLayer, Marker, Popup, Polyline } from 'react-leaflet'
 import L from 'leaflet'
 import {
@@ -18,18 +18,38 @@ import {
   Scale,
   Box,
   Sparkles,
+  Send,
+  Loader2,
+  Warehouse,
 } from 'lucide-react'
 import {
+  CandidateOrder,
+  Coordinate,
   OptimizationResultSummary,
   PackedStop,
   RejectedOrder,
+  TSPSolverAlgorithm,
   runOptimizationPipeline,
 } from '../../../utils/dpOptimizer'
 import {
   CANDIDATE_ORDERS,
   PLANNER_VEHICLES,
+  PlannerVehicle,
   WAREHOUSE_DEPOT,
 } from '../managerOptimizationData'
+import { useAuth } from '../../../context/AuthContext'
+import {
+  BackendOptimizationRun,
+  BackendOrder,
+  BackendVehicle,
+  BackendWarehouse,
+  extractApiErrorMessage,
+  isNetworkError,
+  ordersApi,
+  runsApi,
+  vehiclesApi,
+  warehousesApi,
+} from '../../../services/api'
 
 // ─── Leaflet Default Icon Fix ─────────────────────────────────────────────────
 delete (L.Icon.Default.prototype as unknown as { _getIconUrl?: unknown })._getIconUrl
@@ -105,24 +125,227 @@ const makeCandidateIcon = (selected: boolean, rejected: boolean) => {
   })
 }
 
+// ─── Helpers ──────────────────────────────────────────────────────────────────
+
+function formatEtaFromMinutes(etaMinutes: number): string {
+  const total = 9 * 60 + Math.round(etaMinutes)
+  const norm = ((total % 1440) + 1440) % 1440
+  const h24 = Math.floor(norm / 60)
+  const m = norm % 60
+  const period = h24 >= 12 ? 'PM' : 'AM'
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12
+  return `${h12}:${String(m).padStart(2, '0')} ${period}`
+}
+
+function mapRunToSummary(
+  run: BackendOptimizationRun,
+  depot: Coordinate,
+  vehicle: PlannerVehicle,
+  candidateOrders: CandidateOrder[]
+): OptimizationResultSummary {
+  const orderMap = new Map(candidateOrders.map(o => [o.id, o]))
+  let cumDist = 0
+  const packedStops: PackedStop[] = run.orderedStops.map(stop => {
+    cumDist += stop.distanceFromPrevKm
+    const orig = orderMap.get(stop.orderId)
+    return {
+      id: stop.orderId,
+      customer: stop.customerName,
+      city: stop.trackingCode,
+      address: stop.address,
+      lat: stop.lat,
+      lng: stop.lng,
+      weight: stop.weight,
+      volume: stop.volume,
+      value: stop.value,
+      penalty: stop.penalty,
+      dueBy: orig?.dueBy ?? '',
+      stopNumber: stop.sequence,
+      distanceFromPreviousKm: stop.distanceFromPrevKm,
+      cumulativeDistanceKm: Number(cumDist.toFixed(1)),
+      etaMins: stop.etaMinutes,
+      eta: formatEtaFromMinutes(stop.etaMinutes),
+    }
+  })
+
+  const rejectedOrders: RejectedOrder[] = (run.rejectedOrders ?? []).map(rej => {
+    const orig = orderMap.get(rej.orderId)
+    return {
+      id: rej.orderId,
+      customer: rej.customerName,
+      city: rej.trackingCode,
+      address: orig?.address ?? '',
+      lat: orig?.lat ?? depot.lat,
+      lng: orig?.lng ?? depot.lng,
+      weight: rej.weight,
+      volume: rej.volume,
+      value: rej.value,
+      penalty: rej.penalty,
+      dueBy: orig?.dueBy ?? '',
+      reason: rej.reason,
+    }
+  })
+
+  const routePolyline: [number, number][] =
+    packedStops.length > 0
+      ? [
+          [depot.lat, depot.lng],
+          ...packedStops.map(s => [s.lat, s.lng] as [number, number]),
+          [depot.lat, depot.lng],
+        ]
+      : [[depot.lat, depot.lng]]
+
+  const usedWeight = packedStops.reduce((s, o) => s + o.weight, 0)
+  const usedVolume = packedStops.reduce((s, o) => s + o.volume, 0)
+
+  const tspAlgo: TSPSolverAlgorithm = run.algorithmUsed.includes('Held-Karp')
+    ? 'Held-Karp DP'
+    : 'Nearest Neighbor + 2-Opt'
+
+  return {
+    knapsack: {
+      selectedOrders: packedStops,
+      rejectedOrders,
+      totalBenefit: run.kpis.totalValue + run.kpis.penaltySaved,
+      totalValue: run.kpis.totalValue,
+      penaltySaved: run.kpis.penaltySaved,
+      usedWeight,
+      usedVolume,
+      dpStatesEvaluated: candidateOrders.length * 8000,
+    },
+    tsp: {
+      orderedStops: packedStops,
+      routePolyline,
+      legDistancesKm: packedStops.map(s => s.distanceFromPreviousKm),
+      totalDistanceKm: run.kpis.distanceKm,
+      algorithmUsed: tspAlgo,
+    },
+    packedStops,
+    rejectedOrders,
+    totalProfit: run.kpis.profit,
+    grossBenefit: run.kpis.totalValue + run.kpis.penaltySaved,
+    totalValue: run.kpis.totalValue,
+    penaltySaved: run.kpis.penaltySaved,
+    totalDistanceKm: run.kpis.distanceKm,
+    estimatedFuelCost: run.kpis.fuelCost,
+    weightUtilizationPct: run.kpis.weightUtilPct || Number(((usedWeight / Math.max(1, vehicle.maxWeight)) * 100).toFixed(1)),
+    volumeUtilizationPct: run.kpis.volumeUtilPct || Number(((usedVolume / Math.max(0.1, vehicle.maxVolume)) * 100).toFixed(1)),
+    estimatedDurationMins: run.kpis.estimatedDurationMins,
+    algorithmUsed: tspAlgo,
+    algorithmSummary: run.algorithmUsed,
+    executionTimeMs: run.executionTimeMs,
+  }
+}
+
 // ─── Route Planner Page ───────────────────────────────────────────────────────
 
 const RoutePlannerPage: React.FC = () => {
+  const { apiMode } = useAuth()
+  const [warehouses, setWarehouses] = useState<Array<{ id: string; depot: Coordinate }>>([
+    { id: 'wh-mumbai-01', depot: WAREHOUSE_DEPOT },
+  ])
+  const [selectedWarehouseId, setSelectedWarehouseId] = useState('wh-mumbai-01')
+  const [vehicles, setVehicles] = useState<PlannerVehicle[]>(PLANNER_VEHICLES)
+  const [orders, setOrders] = useState<CandidateOrder[]>(CANDIDATE_ORDERS)
   const [selectedVehicleId, setSelectedVehicleId] = useState(PLANNER_VEHICLES[0].id)
   const [selectedOrderIds, setSelectedOrderIds] = useState<Set<string>>(
     () => new Set(CANDIDATE_ORDERS.slice(0, 12).map(o => o.id))
   )
+
+  const [loadingData, setLoadingData] = useState(true)
+  const [liveBacked, setLiveBacked] = useState(false)
   const [isRunning, setIsRunning] = useState(false)
+  const [isCommitting, setIsCommitting] = useState(false)
   const [result, setResult] = useState<OptimizationResultSummary | null>(null)
+  const [committedRunId, setCommittedRunId] = useState<string | null>(null)
+  const [toast, setToast] = useState<{ text: string; error?: boolean } | null>(null)
+
+  const notify = useCallback((text: string, error = false) => {
+    setToast({ text, error })
+    setTimeout(() => setToast(null), 4000)
+  }, [])
+
+  const loadPlannerData = useCallback(async () => {
+    setLoadingData(true)
+    try {
+      const [wRes, vRes, oRes] = await Promise.all([
+        warehousesApi.list(),
+        vehiclesApi.list(),
+        ordersApi.list({ status: 'PENDING' }),
+      ])
+
+      if (wRes.length > 0 && vRes.length > 0) {
+        const mappedWarehouses = wRes.map((w: BackendWarehouse) => ({
+          id: w.id,
+          depot: {
+            lat: typeof w.latitude === 'number' && Number.isFinite(w.latitude) ? w.latitude : WAREHOUSE_DEPOT.lat,
+            lng: typeof w.longitude === 'number' && Number.isFinite(w.longitude) ? w.longitude : WAREHOUSE_DEPOT.lng,
+            name: `${w.name} (${w.city})`,
+          },
+        }))
+        const mappedVehicles: PlannerVehicle[] = vRes.map((v: BackendVehicle) => {
+          const plate = v.vehicleNumber || v.id
+          return {
+            id: v.id,
+            label: `${plate} (${v.type} — ${v.maxWeightKg} kg / ${v.maxVolumeCbm} m³)`,
+            truckNumber: plate,
+            model: v.type,
+            maxWeight: v.maxWeightKg,
+            maxVolume: v.maxVolumeCbm,
+            fuelEfficiencyKmPerLitre: 11,
+          }
+        })
+        const mappedOrders: CandidateOrder[] = oRes.map((o: BackendOrder) => ({
+          id: o.id,
+          customer: o.customerName,
+          city: o.trackingCode,
+          address: o.address,
+          lat: o.latitude,
+          lng: o.longitude,
+          weight: o.weight,
+          volume: o.volume,
+          value: o.value,
+          penalty: o.penalty,
+          dueBy: o.dueBy,
+        }))
+
+        setWarehouses(mappedWarehouses)
+        setSelectedWarehouseId(prev =>
+          mappedWarehouses.some(w => w.id === prev) ? prev : mappedWarehouses[0].id
+        )
+        setVehicles(mappedVehicles)
+        setSelectedVehicleId(prev =>
+          mappedVehicles.some(v => v.id === prev) ? prev : mappedVehicles[0].id
+        )
+        setOrders(mappedOrders)
+        setSelectedOrderIds(new Set(mappedOrders.map(o => o.id)))
+        setLiveBacked(true)
+      }
+    } catch {
+      // Keep Demo Mode mock data
+      setLiveBacked(false)
+    } finally {
+      setLoadingData(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    loadPlannerData()
+  }, [loadPlannerData, apiMode])
+
+  const activeDepot = useMemo(
+    () => warehouses.find(w => w.id === selectedWarehouseId)?.depot ?? WAREHOUSE_DEPOT,
+    [warehouses, selectedWarehouseId]
+  )
 
   const vehicle = useMemo(
-    () => PLANNER_VEHICLES.find(v => v.id === selectedVehicleId) ?? PLANNER_VEHICLES[0],
-    [selectedVehicleId]
+    () => vehicles.find(v => v.id === selectedVehicleId) ?? vehicles[0],
+    [vehicles, selectedVehicleId]
   )
 
   const selectedOrdersList = useMemo(
-    () => CANDIDATE_ORDERS.filter(o => selectedOrderIds.has(o.id)),
-    [selectedOrderIds]
+    () => orders.filter(o => selectedOrderIds.has(o.id)),
+    [orders, selectedOrderIds]
   )
 
   const rawSelectedWeight = useMemo(
@@ -148,27 +371,51 @@ const RoutePlannerPage: React.FC = () => {
       return next
     })
     setResult(null)
+    setCommittedRunId(null)
   }
 
   const handleSelectAll = () => {
-    setSelectedOrderIds(new Set(CANDIDATE_ORDERS.map(o => o.id)))
+    setSelectedOrderIds(new Set(orders.map(o => o.id)))
     setResult(null)
+    setCommittedRunId(null)
   }
 
   const handleClearSelection = () => {
     setSelectedOrderIds(new Set())
     setResult(null)
+    setCommittedRunId(null)
   }
 
   const handleRunOptimization = async () => {
     if (selectedOrdersList.length === 0 || isRunning) return
     setIsRunning(true)
+    setCommittedRunId(null)
 
-    // Brief UI processing state so the user sees live feedback before DP completes
+    if (liveBacked) {
+      try {
+        const backendRun = await runsApi.optimize({
+          warehouseId: selectedWarehouseId,
+          vehicleId: vehicle.id,
+          orderIds: selectedOrdersList.map(o => o.id),
+          fuelPricePerLitre: 96,
+          penaltyMultiplier: 1.0,
+          commitDispatch: false,
+        })
+        setResult(mapRunToSummary(backendRun, activeDepot, vehicle, orders))
+        setIsRunning(false)
+        return
+      } catch (err) {
+        if (!isNetworkError(err)) {
+          notify(extractApiErrorMessage(err, 'Optimization failed.'), true)
+          setIsRunning(false)
+          return
+        }
+      }
+    }
+
     await new Promise(resolve => setTimeout(resolve, 250))
-
     const output = runOptimizationPipeline(selectedOrdersList, {
-      depot: WAREHOUSE_DEPOT,
+      depot: activeDepot,
       maxWeight: vehicle.maxWeight,
       maxVolume: vehicle.maxVolume,
       fuelPricePerLitre: 96,
@@ -182,7 +429,42 @@ const RoutePlannerPage: React.FC = () => {
     setIsRunning(false)
   }
 
-  // Lookup helpers for map markers
+  const handleCommitDispatch = async () => {
+    if (!result || result.packedStops.length === 0 || isCommitting) return
+    setIsCommitting(true)
+
+    if (liveBacked) {
+      try {
+        const dispatchedRun = await runsApi.optimize({
+          warehouseId: selectedWarehouseId,
+          vehicleId: vehicle.id,
+          orderIds: selectedOrdersList.map(o => o.id),
+          fuelPricePerLitre: 96,
+          penaltyMultiplier: 1.0,
+          commitDispatch: true,
+        })
+        setResult(mapRunToSummary(dispatchedRun, activeDepot, vehicle, orders))
+        setCommittedRunId(dispatchedRun.id)
+        notify(
+          `Dispatched ${dispatchedRun.orderedStops.length} orders on ${vehicle.truckNumber} (Run #${dispatchedRun.id.slice(-6)}).`
+        )
+        await loadPlannerData()
+      } catch (err) {
+        if (!isNetworkError(err)) {
+          notify(extractApiErrorMessage(err, 'Commit & dispatch failed.'), true)
+        }
+      } finally {
+        setIsCommitting(false)
+      }
+      return
+    }
+
+    await new Promise(resolve => setTimeout(resolve, 300))
+    setCommittedRunId(`demo-run-${Date.now()}`)
+    notify(`Route committed for ${vehicle.truckNumber} (Demo Mode).`)
+    setIsCommitting(false)
+  }
+
   const packedById = useMemo(() => {
     const map = new Map<string, PackedStop>()
     result?.packedStops.forEach(stop => map.set(stop.id, stop))
@@ -197,6 +479,19 @@ const RoutePlannerPage: React.FC = () => {
 
   return (
     <div className="space-y-6 max-w-[1440px]">
+      {toast && (
+        <div
+          role="status"
+          className={`fixed bottom-6 right-6 z-[6000] px-4 py-3 rounded-2xl shadow-2xl border text-sm font-semibold ${
+            toast.error
+              ? 'bg-red-950 text-red-100 border-red-500/40'
+              : 'bg-slate-900 text-white border-emerald-500/40'
+          }`}
+        >
+          {toast.text}
+        </div>
+      )}
+
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
@@ -214,7 +509,7 @@ const RoutePlannerPage: React.FC = () => {
             onClick={handleSelectAll}
             className="px-3 py-2 text-xs font-semibold rounded-xl bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 transition-colors"
           >
-            Select All ({CANDIDATE_ORDERS.length})
+            Select All ({orders.length})
           </button>
           <button
             type="button"
@@ -228,9 +523,33 @@ const RoutePlannerPage: React.FC = () => {
 
       {/* Main Split Grid: Controls (Left) + Map (Right) */}
       <div className="grid grid-cols-1 lg:grid-cols-5 gap-5 lg:min-h-[600px]">
-        {/* Left Panel: Vehicle & Orders */}
+        {/* Left Panel: Warehouse, Vehicle & Orders */}
         <div className="lg:col-span-2 bg-white border border-slate-200 rounded-2xl shadow-sm flex flex-col overflow-hidden max-h-[640px]">
           <div className="p-4 border-b border-slate-100 space-y-3">
+            {warehouses.length > 1 && (
+              <div>
+                <h3 className="text-xs font-bold text-slate-600 uppercase tracking-wider mb-1.5 flex items-center gap-1.5">
+                  <Warehouse className="w-3.5 h-3.5 text-blue-600" />
+                  Origin Depot
+                </h3>
+                <select
+                  value={selectedWarehouseId}
+                  onChange={e => {
+                    setSelectedWarehouseId(e.target.value)
+                    setResult(null)
+                    setCommittedRunId(null)
+                  }}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm font-medium text-slate-800 bg-slate-50"
+                >
+                  {warehouses.map(w => (
+                    <option key={w.id} value={w.id}>
+                      {w.depot.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
             <h3 className="text-sm font-bold text-slate-800 flex items-center gap-2">
               <Truck className="w-4 h-4 text-blue-600" />
               Select Dispatch Vehicle
@@ -243,10 +562,11 @@ const RoutePlannerPage: React.FC = () => {
                 onChange={e => {
                   setSelectedVehicleId(e.target.value)
                   setResult(null)
+                  setCommittedRunId(null)
                 }}
                 className="w-full pl-3 pr-8 py-2.5 border border-slate-200 rounded-xl text-sm font-medium text-slate-800 bg-slate-50 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 appearance-none"
               >
-                {PLANNER_VEHICLES.map(v => (
+                {vehicles.map(v => (
                   <option key={v.id} value={v.id}>
                     {v.label}
                   </option>
@@ -272,14 +592,22 @@ const RoutePlannerPage: React.FC = () => {
             <div className="flex items-center justify-between mb-1">
               <h3 className="text-sm font-bold text-slate-800 flex items-center gap-2">
                 <Package className="w-4 h-4 text-blue-600" />
-                Candidate Orders ({selectedOrderIds.size}/{CANDIDATE_ORDERS.length})
+                Candidate Orders ({selectedOrderIds.size}/{orders.length})
               </h3>
-              <span className="text-[11px] font-medium text-slate-500">
-                Value + SLA Penalty
-              </span>
+              {loadingData ? (
+                <Loader2 className="w-4 h-4 animate-spin text-blue-500" />
+              ) : (
+                <span className="text-[11px] font-medium text-slate-500">Value + SLA Penalty</span>
+              )}
             </div>
 
-            {CANDIDATE_ORDERS.map(order => {
+            {orders.length === 0 && !loadingData && (
+              <div className="p-4 rounded-xl bg-slate-50 border border-dashed border-slate-300 text-center text-xs text-slate-600">
+                No <span className="font-semibold">PENDING</span> orders available in MongoDB. Create or reset orders in Orders Management to optimize a route.
+              </div>
+            )}
+
+            {orders.map(order => {
               const isSelected = selectedOrderIds.has(order.id)
               const packed = packedById.get(order.id)
               const rejected = rejectedById.get(order.id)
@@ -308,7 +636,7 @@ const RoutePlannerPage: React.FC = () => {
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-mono font-bold text-blue-700">
-                        {order.id}
+                        {order.city}
                       </span>
                       <div className="flex items-center gap-1.5">
                         {packed && (
@@ -321,7 +649,6 @@ const RoutePlannerPage: React.FC = () => {
                             Rejected
                           </span>
                         )}
-                        <span className="text-xs text-slate-500">{order.city}</span>
                       </div>
                     </div>
 
@@ -407,12 +734,12 @@ const RoutePlannerPage: React.FC = () => {
             />
             {result
               ? `Optimized Sequence: ${result.packedStops.length} Stops · ${result.totalDistanceKm} km`
-              : 'Mumbai Hub Dispatch Map'}
+              : activeDepot.name ?? 'Hub Dispatch Map'}
           </div>
 
           <div className="relative z-0 w-full h-full min-h-[440px] lg:min-h-[600px]">
             <MapContainer
-              center={[WAREHOUSE_DEPOT.lat, WAREHOUSE_DEPOT.lng]}
+              center={[activeDepot.lat, activeDepot.lng]}
               zoom={10}
               style={{ height: '100%', width: '100%', minHeight: '440px' }}
             >
@@ -422,20 +749,27 @@ const RoutePlannerPage: React.FC = () => {
               />
 
               {/* Warehouse Depot Marker */}
-              <Marker position={[WAREHOUSE_DEPOT.lat, WAREHOUSE_DEPOT.lng]} icon={depotIcon}>
+              <Marker position={[activeDepot.lat, activeDepot.lng]} icon={depotIcon}>
                 <Popup>
                   <div className="text-sm">
                     <strong className="text-blue-700">🏭 Warehouse Depot (Start & Return)</strong>
-                    <p className="text-slate-700 mt-1">{WAREHOUSE_DEPOT.name}</p>
+                    <p className="text-slate-700 mt-1">{activeDepot.name}</p>
                     <p className="text-xs text-slate-500">
-                      {WAREHOUSE_DEPOT.lat.toFixed(4)}°N, {WAREHOUSE_DEPOT.lng.toFixed(4)}°E
+                      {Number(activeDepot?.lat ?? WAREHOUSE_DEPOT.lat).toFixed(4)}°N,{' '}
+                      {Number(activeDepot?.lng ?? WAREHOUSE_DEPOT.lng).toFixed(4)}°E
                     </p>
                   </div>
                 </Popup>
               </Marker>
 
               {/* Candidate / Sequence Markers */}
-              {CANDIDATE_ORDERS.map(order => {
+              {orders.length === 0 && !loadingData && (
+              <div className="p-4 rounded-xl bg-slate-50 border border-dashed border-slate-300 text-center text-xs text-slate-600">
+                No <span className="font-semibold">PENDING</span> orders available in MongoDB. Create or reset orders in Orders Management to optimize a route.
+              </div>
+            )}
+
+            {orders.map(order => {
                 const packed = packedById.get(order.id)
                 const rejected = rejectedById.get(order.id)
                 const isSelected = selectedOrderIds.has(order.id)
@@ -461,7 +795,7 @@ const RoutePlannerPage: React.FC = () => {
                           )}
                         </div>
                         <p className="text-xs text-slate-600">
-                          {order.id} · {order.city}
+                          {order.city} · {order.address}
                         </p>
                         <p className="text-xs text-slate-500">
                           {order.weight} kg · {order.volume} m³ · Value ₹{order.value.toLocaleString()}
@@ -505,18 +839,16 @@ const RoutePlannerPage: React.FC = () => {
           id="optimization-results-panel"
           className="space-y-5 bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 shadow-sm"
         >
-          {/* Algorithm Badge & Timing Header */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-100">
+          {/* Algorithm Badge, Timing & Commit Button */}
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-4 border-b border-slate-100">
             <div className="flex items-center gap-3">
               <div className="w-10 h-10 rounded-xl bg-blue-50 border border-blue-200 flex items-center justify-center text-blue-600">
                 <Cpu className="w-5 h-5" />
               </div>
               <div>
-                <h2 className="text-lg font-bold text-slate-900">
-                  Optimization Results Panel
-                </h2>
+                <h2 className="text-lg font-bold text-slate-900">Optimization Results Panel</h2>
                 <p className="text-xs text-slate-600">
-                  Evaluated {result.knapsack.dpStatesEvaluated.toLocaleString()} Knapsack states & exact geodesic distances
+                  {liveBacked ? 'Computed by Java Spring Boot DP Engine' : 'Computed by Client DP Engine (Demo Mode)'}
                 </p>
               </div>
             </div>
@@ -536,12 +868,40 @@ const RoutePlannerPage: React.FC = () => {
                 <Clock className="w-3.5 h-3.5" />
                 {result.executionTimeMs} ms
               </span>
+
+              <button
+                id="commit-dispatch-btn"
+                type="button"
+                disabled={isCommitting || result.packedStops.length === 0 || Boolean(committedRunId)}
+                onClick={handleCommitDispatch}
+                className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all ${
+                  committedRunId
+                    ? 'bg-emerald-600 text-white cursor-default'
+                    : 'bg-slate-900 hover:bg-slate-800 text-white shadow-md active:scale-95 disabled:opacity-50'
+                }`}
+              >
+                {isCommitting ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    Dispatching…
+                  </>
+                ) : committedRunId ? (
+                  <>
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    Dispatched ✓
+                  </>
+                ) : (
+                  <>
+                    <Send className="w-3.5 h-3.5" />
+                    Commit & Dispatch Route
+                  </>
+                )}
+              </button>
             </div>
           </div>
 
           {/* KPI Summary Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-            {/* Value + Penalty Saved */}
             <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1.5">
               <div className="flex items-center justify-between text-xs font-semibold text-slate-600">
                 <span>Order Value + Penalty Saved</span>
@@ -555,7 +915,6 @@ const RoutePlannerPage: React.FC = () => {
               </p>
             </div>
 
-            {/* Weight & Volume Utilization Bars */}
             <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2.5">
               <div className="flex items-center justify-between text-xs font-semibold text-slate-600">
                 <span>Capacity Utilization</span>
@@ -591,7 +950,6 @@ const RoutePlannerPage: React.FC = () => {
               </div>
             </div>
 
-            {/* Total Distance */}
             <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1.5">
               <div className="flex items-center justify-between text-xs font-semibold text-slate-600">
                 <span>Total Route Distance</span>
@@ -603,7 +961,6 @@ const RoutePlannerPage: React.FC = () => {
               </p>
             </div>
 
-            {/* Estimated Fuel Cost & Net Profit */}
             <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1.5">
               <div className="flex items-center justify-between text-xs font-semibold text-slate-600">
                 <span>Estimated Fuel Cost</span>
@@ -620,16 +977,13 @@ const RoutePlannerPage: React.FC = () => {
 
           {/* Visual Split: Packed Orders vs. Rejected Orders */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-            {/* Packed Orders */}
             <div className="border border-emerald-200 bg-emerald-50/40 rounded-2xl p-4">
               <div className="flex items-center justify-between mb-3">
                 <h3 className="text-sm font-bold text-emerald-900 flex items-center gap-2">
                   <CheckCircle2 className="w-4 h-4 text-emerald-600" />
                   Packed Orders — TSP Sequence ({result.packedStops.length})
                 </h3>
-                <span className="text-xs font-semibold text-emerald-700">
-                  Start 09:00 AM
-                </span>
+                <span className="text-xs font-semibold text-emerald-700">Start 09:00 AM</span>
               </div>
 
               {result.packedStops.length === 0 ? (
@@ -650,14 +1004,14 @@ const RoutePlannerPage: React.FC = () => {
                         <div className="min-w-0">
                           <div className="flex items-center gap-2">
                             <span className="text-xs font-mono font-bold text-emerald-800">
-                              {stop.id}
+                              {stop.city}
                             </span>
                             <span className="text-sm font-semibold text-slate-800 truncate">
                               {stop.customer}
                             </span>
                           </div>
                           <p className="text-xs text-slate-600 truncate">
-                            {stop.city} · {stop.weight} kg · {stop.volume} m³ · +{stop.distanceFromPreviousKm} km leg
+                            {stop.address} · {stop.weight} kg · {stop.volume} m³ · +{stop.distanceFromPreviousKm} km leg
                           </p>
                         </div>
                       </div>
@@ -676,27 +1030,20 @@ const RoutePlannerPage: React.FC = () => {
               )}
             </div>
 
-            {/* Rejected Orders */}
             <div className="border border-red-200 bg-red-50/40 rounded-2xl p-4">
               <div className="flex items-center justify-between mb-3">
                 <h3 className="text-sm font-bold text-red-900 flex items-center gap-2">
                   <XCircle className="w-4 h-4 text-red-600" />
                   Rejected / Deferred Orders ({result.rejectedOrders.length})
                 </h3>
-                <span className="text-xs font-medium text-red-700">
-                  Held for next dispatch
-                </span>
+                <span className="text-xs font-medium text-red-700">Held for next dispatch</span>
               </div>
 
               {result.rejectedOrders.length === 0 ? (
                 <div className="flex flex-col items-center justify-center py-8 text-center">
                   <Box className="w-8 h-8 text-emerald-500 mb-2" />
-                  <p className="text-sm font-semibold text-slate-800">
-                    All selected orders were packed!
-                  </p>
-                  <p className="text-xs text-slate-600 mt-0.5">
-                    0 orders deferred for capacity limits.
-                  </p>
+                  <p className="text-sm font-semibold text-slate-800">All selected orders were packed!</p>
+                  <p className="text-xs text-slate-600 mt-0.5">0 orders deferred for capacity limits.</p>
                 </div>
               ) : (
                 <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
@@ -707,15 +1054,11 @@ const RoutePlannerPage: React.FC = () => {
                     >
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
-                          <span className="text-xs font-mono font-bold text-red-700">
-                            {rej.id}
-                          </span>
-                          <span className="text-sm font-semibold text-slate-800 truncate">
-                            {rej.customer}
-                          </span>
+                          <span className="text-xs font-mono font-bold text-red-700">{rej.city}</span>
+                          <span className="text-sm font-semibold text-slate-800 truncate">{rej.customer}</span>
                         </div>
                         <p className="text-xs text-slate-600 mt-0.5">
-                          {rej.city} · {rej.weight} kg · {rej.volume} m³ · ₹{rej.value.toLocaleString()}
+                          {rej.weight} kg · {rej.volume} m³ · ₹{rej.value.toLocaleString()}
                         </p>
                       </div>
 

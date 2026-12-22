@@ -1,21 +1,120 @@
-import React, { useState, lazy, Suspense } from 'react'
-import { MOCK_RUN, MOCK_STOPS, DeliveryStop } from '../driverData'
+import React, { useState, useEffect, lazy, Suspense } from 'react'
+import { MOCK_RUN, MOCK_STOPS, DeliveryStop, CurrentRun } from '../driverData'
 import CurrentRunCard from '../components/CurrentRunCard'
 import NextStopCard from '../components/NextStopCard'
 import RouteTimeline from '../components/RouteTimeline'
 import ProofOfDeliveryModal from '../components/ProofOfDeliveryModal'
 import DeliverySuccessToast from '../components/DeliverySuccessToast'
-import { Map } from 'lucide-react'
+import { Map as MapIcon, AlertCircle, X, Loader2 } from 'lucide-react'
+import { useAuth } from '../../../context/AuthContext'
+import {
+  BackendOrder,
+  extractApiErrorMessage,
+  isNetworkError,
+  ordersApi,
+  runsApi,
+} from '../../../services/api'
 
 // Lazy load map to avoid SSR issues
 const DriverMap = lazy(() => import('../components/DriverMap'))
 
 const DriverRoutePage: React.FC = () => {
+  const { user, apiMode } = useAuth()
   const [stops, setStops] = useState<DeliveryStop[]>(MOCK_STOPS)
-  const [run, setRun] = useState(MOCK_RUN)
+  const [run, setRun] = useState<CurrentRun>(MOCK_RUN)
+  const [loading, setLoading] = useState(true)
+  const [liveBacked, setLiveBacked] = useState(false)
   const [showPodModal, setShowPodModal] = useState(false)
   const [successToast, setSuccessToast] = useState<{ customerName: string; stopNumber: number } | null>(null)
+  const [errorToast, setErrorToast] = useState<string | null>(null)
   const [mobileTab, setMobileTab] = useState<'dashboard' | 'map'>('dashboard')
+
+  useEffect(() => {
+    let mounted = true
+    const loadDriverData = async () => {
+      try {
+        const [runsList, ordersList] = await Promise.all([
+          runsApi.list(),
+          ordersApi.list(),
+        ])
+        if (!mounted) return
+
+        if (ordersList.length > 0) {
+          const latestRun = runsList[0]
+          const sequenceByOrderId = new Map<string, number>()
+          const etaByOrderId = new Map<string, number>()
+          latestRun?.orderedStops?.forEach(s => {
+            sequenceByOrderId.set(s.orderId, s.sequence)
+            etaByOrderId.set(s.orderId, s.etaMinutes)
+          })
+
+          const activeOrders = ordersList.filter(o => o.status !== 'CANCELLED')
+          const sortedOrders = [...activeOrders].sort((a, b) => {
+            const seqA = sequenceByOrderId.get(a.id) ?? 999
+            const seqB = sequenceByOrderId.get(b.id) ?? 999
+            if (seqA !== seqB) return seqA - seqB
+            if (a.status === 'DELIVERED' && b.status !== 'DELIVERED') return -1
+            if (a.status !== 'DELIVERED' && b.status === 'DELIVERED') return 1
+            return 0
+          })
+
+          let assignedNext = false
+          const mappedStops: DeliveryStop[] = sortedOrders.map((o: BackendOrder, idx: number) => {
+            let status: DeliveryStop['status']
+            if (o.status === 'DELIVERED') {
+              status = 'completed'
+            } else if (!assignedNext) {
+              status = 'next'
+              assignedNext = true
+            } else {
+              status = 'pending'
+            }
+
+            const etaMins = etaByOrderId.get(o.id)
+            const etaText = etaMins != null ? `+${etaMins} mins (${o.dueBy})` : o.dueBy
+
+            return {
+              id: o.id,
+              stopNumber: sequenceByOrderId.get(o.id) ?? idx + 1,
+              customerName: o.customerName,
+              address: o.address,
+              city: o.trackingCode,
+              weight: `${o.weight} kg`,
+              volume: `${o.volume} m³`,
+              status,
+              eta: etaText,
+              lat: o.latitude,
+              lng: o.longitude,
+              notes: `Value ₹${Math.round(o.value).toLocaleString()}`,
+            }
+          })
+
+          const completed = mappedStops.filter(s => s.status === 'completed').length
+          setStops(mappedStops)
+          setRun({
+            vehicleId: latestRun?.vehicleId ?? ordersList[0]?.assignedVehicleId ?? 'VH-001',
+            vehiclePlate: latestRun?.vehicleId ?? ordersList[0]?.assignedVehicleId ?? 'MH-04-AB-1234',
+            vehicleType: latestRun ? latestRun.algorithmUsed : 'Assigned Fleet',
+            totalStops: mappedStops.length,
+            completedStops: completed,
+            shiftStart: '09:00 AM',
+            shiftEnd: '06:00 PM',
+            driverName: user?.name ?? 'Amit Singh',
+          })
+          setLiveBacked(true)
+        }
+      } catch {
+        // Keep MOCK_RUN / MOCK_STOPS in Demo Mode
+      } finally {
+        if (mounted) setLoading(false)
+      }
+    }
+
+    loadDriverData()
+    return () => {
+      mounted = false
+    }
+  }, [user?.name, apiMode])
 
   const nextStop = stops.find(s => s.status === 'next')
 
@@ -23,8 +122,21 @@ const DriverRoutePage: React.FC = () => {
 
   const handleOpenPod = () => setShowPodModal(true)
 
-  const handleConfirmDelivery = (_otp: string, _hasPhoto: boolean) => {
+  const handleConfirmDelivery = async (otp: string, _hasPhoto: boolean) => {
     if (!nextStop) return
+
+    if (liveBacked) {
+      try {
+        await ordersApi.updateStatus(nextStop.id, 'DELIVERED', otp)
+      } catch (err) {
+        if (!isNetworkError(err)) {
+          const msg = extractApiErrorMessage(err, 'Invalid delivery OTP')
+          setErrorToast(msg)
+          setTimeout(() => setErrorToast(null), 4000)
+          throw new Error(msg)
+        }
+      }
+    }
 
     setStops(prev => {
       const updated = [...prev]
@@ -76,13 +188,33 @@ const DriverRoutePage: React.FC = () => {
               : 'text-slate-400 hover:text-slate-200'
           }`}
         >
-          <Map className="w-3.5 h-3.5" />
+          <MapIcon className="w-3.5 h-3.5" />
           Map View
         </button>
       </div>
 
       {/* ── Content ─────────────────────────────────────────────────────────── */}
       <div className="p-4 sm:p-6">
+        {loading && (
+          <div className="mb-4 px-4 py-3 rounded-xl bg-dark-800/80 border border-dark-700 flex items-center gap-2.5 text-xs text-slate-300">
+            <Loader2 className="w-4 h-4 animate-spin text-sky-400" />
+            Syncing assigned driver route & stops…
+          </div>
+        )}
+
+        {errorToast && (
+          <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[6000] flex items-center gap-2.5 bg-red-950 text-red-100 px-4 py-3 rounded-2xl border border-red-500/40 shadow-2xl">
+            <AlertCircle className="w-4 h-4 text-red-400 flex-shrink-0" />
+            <span className="text-sm font-medium">{errorToast}</span>
+            <button
+              type="button"
+              onClick={() => setErrorToast(null)}
+              className="p-1 text-red-300 hover:text-white"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
 
         {/* All-done banner */}
         {allDone && (

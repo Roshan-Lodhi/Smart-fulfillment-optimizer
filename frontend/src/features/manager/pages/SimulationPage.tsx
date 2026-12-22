@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import {
   BarChart,
   Bar,
@@ -24,15 +24,29 @@ import {
   Cpu,
   Trash2,
   CheckCircle2,
+  Loader2,
 } from 'lucide-react'
 import { runOptimizationPipeline } from '../../../utils/dpOptimizer'
 import {
   CANDIDATE_ORDERS,
   PLANNER_VEHICLES,
+  PlannerVehicle,
   WAREHOUSE_DEPOT,
 } from '../managerOptimizationData'
+import { useAuth } from '../../../context/AuthContext'
+import {
+  BackendOptimizationKpis,
+  BackendSimulationComparison,
+  BackendSimulationSnapshot,
+  BackendVehicle,
+  extractApiErrorMessage,
+  isNetworkError,
+  simulationsApi,
+  vehiclesApi,
+  warehousesApi,
+} from '../../../services/api'
 
-interface SimulationSnapshot {
+interface SimulationSnapshotView {
   id: string
   createdAt: string
   vehicleLabel: string
@@ -117,18 +131,90 @@ const DeltaBadge: React.FC<{
   )
 }
 
+function mapSnapshotToView(s: BackendSimulationSnapshot): SimulationSnapshotView {
+  const bUtil = (s.baselineKpis.weightUtilPct + s.baselineKpis.volumeUtilPct) / 2
+  const sUtil = (s.simulatedKpis.weightUtilPct + s.simulatedKpis.volumeUtilPct) / 2
+  return {
+    id: s.id,
+    createdAt: s.createdAt
+      ? new Date(s.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      : 'Saved',
+    vehicleLabel: s.name,
+    weightDeltaPct: s.weightDeltaPct,
+    volumeDeltaPct: s.volumeDeltaPct,
+    fuelPrice: s.fuelPricePerLitre,
+    penaltyMultiplier: s.penaltyMultiplier,
+    baselineProfit: s.baselineKpis.profit,
+    simulatedProfit: s.simulatedKpis.profit,
+    profitDelta: s.simulatedKpis.profit - s.baselineKpis.profit,
+    ordersDelta: s.simulatedKpis.packedCount - s.baselineKpis.packedCount,
+    utilizationDelta: Number((sUtil - bUtil).toFixed(1)),
+    packedCount: s.simulatedKpis.packedCount,
+    algorithmUsed: s.simulatedKpis.packedCount > 15 ? 'NN + 2-Opt' : 'Held-Karp DP',
+  }
+}
+
 const SimulationPage: React.FC = () => {
+  const { apiMode } = useAuth()
+  const [warehouseId, setWarehouseId] = useState('wh-mumbai-01')
+  const [vehicles, setVehicles] = useState<PlannerVehicle[]>(PLANNER_VEHICLES)
   const [selectedVehicleId, setSelectedVehicleId] = useState(PLANNER_VEHICLES[0].id)
+
   const [weightDeltaPct, setWeightDeltaPct] = useState<number>(0)
   const [volumeDeltaPct, setVolumeDeltaPct] = useState<number>(0)
   const [fuelPrice, setFuelPrice] = useState<number>(BASELINE_FUEL_PRICE)
   const [penaltyMultiplier, setPenaltyMultiplier] = useState<number>(BASELINE_PENALTY_MULT)
-  const [snapshots, setSnapshots] = useState<SimulationSnapshot[]>([])
+
+  const [liveBacked, setLiveBacked] = useState(false)
+  const [simulatingRemote, setSimulatingRemote] = useState(false)
+  const [remoteComparison, setRemoteComparison] = useState<BackendSimulationComparison | null>(null)
+  const [snapshots, setSnapshots] = useState<SimulationSnapshotView[]>([])
   const [toastMsg, setToastMsg] = useState<string | null>(null)
 
+  useEffect(() => {
+    let mounted = true
+    const load = async () => {
+      try {
+        const [wRes, vRes, snapsRes] = await Promise.all([
+          warehousesApi.list(),
+          vehiclesApi.list(),
+          simulationsApi.listSnapshots(),
+        ])
+        if (!mounted) return
+        if (wRes.length > 0 && vRes.length > 0) {
+          setWarehouseId(wRes[0].id)
+          const mappedVehicles: PlannerVehicle[] = vRes.map((v: BackendVehicle) => {
+            const plate = v.vehicleNumber || v.id
+            return {
+              id: v.id,
+              label: `${plate} (${v.type} — ${v.maxWeightKg} kg / ${v.maxVolumeCbm} m³)`,
+              truckNumber: plate,
+              model: v.type,
+              maxWeight: v.maxWeightKg,
+              maxVolume: v.maxVolumeCbm,
+              fuelEfficiencyKmPerLitre: 11,
+            }
+          })
+          setVehicles(mappedVehicles)
+          setSelectedVehicleId(mappedVehicles[0].id)
+          setLiveBacked(true)
+        }
+        if (snapsRes.length > 0) {
+          setSnapshots(snapsRes.map(mapSnapshotToView))
+        }
+      } catch {
+        setLiveBacked(false)
+      }
+    }
+    load()
+    return () => {
+      mounted = false
+    }
+  }, [apiMode])
+
   const vehicle = useMemo(
-    () => PLANNER_VEHICLES.find(v => v.id === selectedVehicleId) ?? PLANNER_VEHICLES[0],
-    [selectedVehicleId]
+    () => vehicles.find(v => v.id === selectedVehicleId) ?? vehicles[0],
+    [vehicles, selectedVehicleId]
   )
 
   const simulatedMaxWeight = useMemo(
@@ -140,8 +226,45 @@ const SimulationPage: React.FC = () => {
     [vehicle.maxVolume, volumeDeltaPct]
   )
 
-  // Live Baseline Run
-  const baseline = useMemo(
+  // Debounced live simulation against Spring Boot POST /api/simulations/run
+  useEffect(() => {
+    if (!liveBacked) {
+      setRemoteComparison(null)
+      return
+    }
+
+    const timer = setTimeout(async () => {
+      setSimulatingRemote(true)
+      try {
+        const res = await simulationsApi.run({
+          warehouseId,
+          vehicleId: selectedVehicleId,
+          weightDeltaPct,
+          volumeDeltaPct,
+          fuelPricePerLitre: fuelPrice,
+          penaltyMultiplier,
+        })
+        setRemoteComparison(res)
+      } catch {
+        setRemoteComparison(null)
+      } finally {
+        setSimulatingRemote(false)
+      }
+    }, 250)
+
+    return () => clearTimeout(timer)
+  }, [
+    liveBacked,
+    warehouseId,
+    selectedVehicleId,
+    weightDeltaPct,
+    volumeDeltaPct,
+    fuelPrice,
+    penaltyMultiplier,
+  ])
+
+  // Client-side DP fallback & instant preview
+  const localBaseline = useMemo(
     () =>
       runOptimizationPipeline(CANDIDATE_ORDERS, {
         depot: WAREHOUSE_DEPOT,
@@ -156,8 +279,7 @@ const SimulationPage: React.FC = () => {
     [vehicle]
   )
 
-  // Live Simulated Run (recomputes instantaneously on slider moves)
-  const simulated = useMemo(
+  const localSimulated = useMemo(
     () =>
       runOptimizationPipeline(CANDIDATE_ORDERS, {
         depot: WAREHOUSE_DEPOT,
@@ -172,39 +294,50 @@ const SimulationPage: React.FC = () => {
     [vehicle, simulatedMaxWeight, simulatedMaxVolume, fuelPrice, penaltyMultiplier]
   )
 
-  const profitDelta = simulated.totalProfit - baseline.totalProfit
-  const ordersDelta = simulated.packedStops.length - baseline.packedStops.length
-  const baselineAvgUtil =
-    (baseline.weightUtilizationPct + baseline.volumeUtilizationPct) / 2
-  const simulatedAvgUtil =
-    (simulated.weightUtilizationPct + simulated.volumeUtilizationPct) / 2
+  const baselineKpis: BackendOptimizationKpis = remoteComparison?.baselineKpis ?? {
+    profit: localBaseline.totalProfit,
+    totalValue: localBaseline.totalValue,
+    penaltySaved: localBaseline.penaltySaved,
+    distanceKm: localBaseline.totalDistanceKm,
+    fuelCost: localBaseline.estimatedFuelCost,
+    weightUtilPct: localBaseline.weightUtilizationPct,
+    volumeUtilPct: localBaseline.volumeUtilizationPct,
+    estimatedDurationMins: localBaseline.estimatedDurationMins,
+    packedCount: localBaseline.packedStops.length,
+    rejectedCount: localBaseline.rejectedOrders.length,
+  }
+
+  const simulatedKpis: BackendOptimizationKpis = remoteComparison?.simulatedKpis ?? {
+    profit: localSimulated.totalProfit,
+    totalValue: localSimulated.totalValue,
+    penaltySaved: localSimulated.penaltySaved,
+    distanceKm: localSimulated.totalDistanceKm,
+    fuelCost: localSimulated.estimatedFuelCost,
+    weightUtilPct: localSimulated.weightUtilizationPct,
+    volumeUtilPct: localSimulated.volumeUtilizationPct,
+    estimatedDurationMins: localSimulated.estimatedDurationMins,
+    packedCount: localSimulated.packedStops.length,
+    rejectedCount: localSimulated.rejectedOrders.length,
+  }
+
+  const baselineAlgo = remoteComparison?.baselineAlgorithm ?? localBaseline.algorithmUsed
+  const simulatedAlgo = remoteComparison?.simulatedAlgorithm ?? localSimulated.algorithmUsed
+
+  const profitDelta = simulatedKpis.profit - baselineKpis.profit
+  const ordersDelta = simulatedKpis.packedCount - baselineKpis.packedCount
+  const baselineAvgUtil = (baselineKpis.weightUtilPct + baselineKpis.volumeUtilPct) / 2
+  const simulatedAvgUtil = (simulatedKpis.weightUtilPct + simulatedKpis.volumeUtilPct) / 2
   const utilizationDelta = Number((simulatedAvgUtil - baselineAvgUtil).toFixed(1))
-  const fuelDelta = simulated.estimatedFuelCost - baseline.estimatedFuelCost
+  const fuelDelta = simulatedKpis.fuelCost - baselineKpis.fuelCost
 
   const chartData = useMemo(
     () => [
-      {
-        metric: 'Net Profit',
-        Baseline: baseline.totalProfit,
-        Simulated: simulated.totalProfit,
-      },
-      {
-        metric: 'Order Value',
-        Baseline: baseline.totalValue,
-        Simulated: simulated.totalValue,
-      },
-      {
-        metric: 'Penalties Saved',
-        Baseline: baseline.penaltySaved,
-        Simulated: simulated.penaltySaved,
-      },
-      {
-        metric: 'Fuel Cost',
-        Baseline: baseline.estimatedFuelCost,
-        Simulated: simulated.estimatedFuelCost,
-      },
+      { metric: 'Net Profit', Baseline: baselineKpis.profit, Simulated: simulatedKpis.profit },
+      { metric: 'Order Value', Baseline: baselineKpis.totalValue, Simulated: simulatedKpis.totalValue },
+      { metric: 'Penalties Saved', Baseline: baselineKpis.penaltySaved, Simulated: simulatedKpis.penaltySaved },
+      { metric: 'Fuel Cost', Baseline: baselineKpis.fuelCost, Simulated: simulatedKpis.fuelCost },
     ],
-    [baseline, simulated]
+    [baselineKpis, simulatedKpis]
   )
 
   const handleReset = () => {
@@ -214,39 +347,65 @@ const SimulationPage: React.FC = () => {
     setPenaltyMultiplier(BASELINE_PENALTY_MULT)
   }
 
-  const handleSaveSnapshot = () => {
-    const snap: SimulationSnapshot = {
-      id: `sim_${Date.now()}`,
-      createdAt: new Date().toLocaleTimeString([], {
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-      }),
-      vehicleLabel: vehicle.truckNumber,
-      weightDeltaPct,
-      volumeDeltaPct,
-      fuelPrice,
-      penaltyMultiplier,
-      baselineProfit: baseline.totalProfit,
-      simulatedProfit: simulated.totalProfit,
-      profitDelta,
-      ordersDelta,
-      utilizationDelta,
-      packedCount: simulated.packedStops.length,
-      algorithmUsed: simulated.algorithmUsed,
+  const handleSaveSnapshot = async () => {
+    const label = `${vehicle.truckNumber} (${weightDeltaPct >= 0 ? `+${weightDeltaPct}` : weightDeltaPct}% Wt)`
+    try {
+      const saved = await simulationsApi.saveSnapshot({
+        name: label,
+        warehouseId,
+        vehicleId: vehicle.id,
+        weightDeltaPct,
+        volumeDeltaPct,
+        fuelPricePerLitre: fuelPrice,
+        penaltyMultiplier,
+        baselineKpis,
+        simulatedKpis,
+      })
+      setSnapshots(prev => [mapSnapshotToView(saved), ...prev])
+      setToastMsg(`Saved snapshot "${saved.name}" to MongoDB.`)
+    } catch (err) {
+      if (isNetworkError(err)) {
+        const demoSnap: SimulationSnapshotView = {
+          id: `sim_${Date.now()}`,
+          createdAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          vehicleLabel: label,
+          weightDeltaPct,
+          volumeDeltaPct,
+          fuelPrice,
+          penaltyMultiplier,
+          baselineProfit: baselineKpis.profit,
+          simulatedProfit: simulatedKpis.profit,
+          profitDelta,
+          ordersDelta,
+          utilizationDelta,
+          packedCount: simulatedKpis.packedCount,
+          algorithmUsed: simulatedAlgo,
+        }
+        setSnapshots(prev => [demoSnap, ...prev])
+        setToastMsg(`Saved simulation snapshot (Demo Mode).`)
+      } else {
+        setToastMsg(extractApiErrorMessage(err, 'Could not save snapshot.'))
+      }
     }
-    setSnapshots(prev => [snap, ...prev])
-    setToastMsg(`Saved simulation snapshot (${snap.vehicleLabel} · ${snap.createdAt})`)
-    setTimeout(() => setToastMsg(null), 3000)
+    setTimeout(() => setToastMsg(null), 3200)
   }
 
-  const handleDeleteSnapshot = (id: string) => {
-    setSnapshots(prev => prev.filter(s => s.id !== id))
+  const handleDeleteSnapshot = async (id: string) => {
+    try {
+      await simulationsApi.deleteSnapshot(id)
+      setSnapshots(prev => prev.filter(s => s.id !== id))
+    } catch (err) {
+      if (isNetworkError(err)) {
+        setSnapshots(prev => prev.filter(s => s.id !== id))
+      } else {
+        setToastMsg(extractApiErrorMessage(err, 'Could not delete snapshot.'))
+        setTimeout(() => setToastMsg(null), 3200)
+      }
+    }
   }
 
   return (
     <div className="space-y-6 max-w-[1440px]">
-      {/* Toast banner */}
       {toastMsg && (
         <div
           role="status"
@@ -262,7 +421,7 @@ const SimulationPage: React.FC = () => {
         <div>
           <h1 className="text-2xl font-bold text-slate-900">What-If Simulator</h1>
           <p className="text-sm text-slate-600 mt-0.5">
-            Adjust truck capacity, fuel prices, and SLA penalty multipliers to stress-test the live 2D Knapsack + TSP DP engine against {CANDIDATE_ORDERS.length} pending orders.
+            Adjust truck capacity, fuel prices, and SLA penalty multipliers to stress-test the 2D Knapsack + TSP DP engine.
           </p>
         </div>
 
@@ -291,7 +450,6 @@ const SimulationPage: React.FC = () => {
 
       {/* Controls + Side-by-Side Comparison */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
-        {/* Left: Interactive Sliders */}
         <div className="xl:col-span-5 bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 shadow-sm space-y-5">
           <div className="flex items-center justify-between pb-3 border-b border-slate-100">
             <div className="flex items-center gap-2.5">
@@ -300,16 +458,21 @@ const SimulationPage: React.FC = () => {
               </div>
               <div>
                 <h2 className="text-base font-bold text-slate-900">Simulation Parameters</h2>
-                <p className="text-xs text-slate-500">DP engine re-solves in real time</p>
+                <p className="text-xs text-slate-500">
+                  {simulatingRemote ? 'Running backend DP simulation…' : 'DP engine re-solves in real time'}
+                </p>
               </div>
             </div>
             <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
-              <Cpu className="w-3 h-3" />
-              {simulated.algorithmUsed}
+              {simulatingRemote ? (
+                <Loader2 className="w-3 h-3 animate-spin" />
+              ) : (
+                <Cpu className="w-3 h-3" />
+              )}
+              {simulatedAlgo}
             </span>
           </div>
 
-          {/* Vehicle Select */}
           <div>
             <label
               htmlFor="sim-vehicle-select"
@@ -324,7 +487,7 @@ const SimulationPage: React.FC = () => {
               onChange={e => setSelectedVehicleId(e.target.value)}
               className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
             >
-              {PLANNER_VEHICLES.map(v => (
+              {vehicles.map(v => (
                 <option key={v.id} value={v.id}>
                   {v.label}
                 </option>
@@ -332,7 +495,6 @@ const SimulationPage: React.FC = () => {
             </select>
           </div>
 
-          {/* Slider 1: Weight Capacity */}
           <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2">
             <div className="flex items-center justify-between text-xs">
               <label htmlFor="slider-weight" className="font-bold text-slate-800 flex items-center gap-1.5">
@@ -360,7 +522,6 @@ const SimulationPage: React.FC = () => {
             </div>
           </div>
 
-          {/* Slider 2: Volume Capacity */}
           <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2">
             <div className="flex items-center justify-between text-xs">
               <label htmlFor="slider-volume" className="font-bold text-slate-800 flex items-center gap-1.5">
@@ -388,7 +549,6 @@ const SimulationPage: React.FC = () => {
             </div>
           </div>
 
-          {/* Slider 3: Fuel Price per Litre */}
           <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2">
             <div className="flex items-center justify-between text-xs">
               <label htmlFor="slider-fuel" className="font-bold text-slate-800 flex items-center gap-1.5">
@@ -414,7 +574,6 @@ const SimulationPage: React.FC = () => {
             </div>
           </div>
 
-          {/* Slider 4: Late Penalty Multiplier */}
           <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2">
             <div className="flex items-center justify-between text-xs">
               <label htmlFor="slider-penalty" className="font-bold text-slate-800 flex items-center gap-1.5">
@@ -443,15 +602,12 @@ const SimulationPage: React.FC = () => {
 
         {/* Right: Side-by-Side Comparison + Recharts BarChart */}
         <div className="xl:col-span-7 space-y-6">
-          {/* Side-by-Side Comparison Card */}
           <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 shadow-sm space-y-5">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100">
               <div>
-                <h2 className="text-base font-bold text-slate-900">
-                  Baseline Run vs. Simulated Run
-                </h2>
+                <h2 className="text-base font-bold text-slate-900">Baseline Run vs. Simulated Run</h2>
                 <p className="text-xs text-slate-600">
-                  Live comparison showing exact net impact from parameter shifts
+                  Live comparison showing net impact from parameter shifts
                 </p>
               </div>
               <div className="flex flex-wrap gap-2">
@@ -462,14 +618,13 @@ const SimulationPage: React.FC = () => {
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {/* Baseline Card */}
               <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-bold uppercase tracking-wider text-slate-600">
                     Baseline Run
                   </span>
                   <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-200 text-slate-700">
-                    {baseline.algorithmUsed}
+                    {baselineAlgo}
                   </span>
                 </div>
 
@@ -477,38 +632,35 @@ const SimulationPage: React.FC = () => {
                   <div>
                     <p className="text-slate-500">Net Profit</p>
                     <p className="text-lg font-bold text-slate-900">
-                      ₹{baseline.totalProfit.toLocaleString()}
+                      ₹{Math.round(baselineKpis.profit).toLocaleString()}
                     </p>
                   </div>
                   <div>
                     <p className="text-slate-500">Orders Packed</p>
                     <p className="text-lg font-bold text-slate-900">
-                      {baseline.packedStops.length} / {CANDIDATE_ORDERS.length}
+                      {baselineKpis.packedCount} / {baselineKpis.packedCount + baselineKpis.rejectedCount}
                     </p>
                   </div>
                   <div>
                     <p className="text-slate-500">Avg. Utilization</p>
-                    <p className="text-sm font-bold text-slate-800">
-                      {baselineAvgUtil.toFixed(1)}%
-                    </p>
+                    <p className="text-sm font-bold text-slate-800">{baselineAvgUtil.toFixed(1)}%</p>
                   </div>
                   <div>
                     <p className="text-slate-500">Distance / Fuel</p>
                     <p className="text-sm font-bold text-slate-800">
-                      {baseline.totalDistanceKm} km · ₹{baseline.estimatedFuelCost.toLocaleString()}
+                      {baselineKpis.distanceKm} km · ₹{Math.round(baselineKpis.fuelCost).toLocaleString()}
                     </p>
                   </div>
                 </div>
               </div>
 
-              {/* Simulated Card */}
               <div className="p-4 rounded-xl bg-blue-50/70 border border-blue-200 space-y-3">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-bold uppercase tracking-wider text-blue-800">
                     Simulated Run
                   </span>
                   <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-blue-600 text-white">
-                    {simulated.algorithmUsed}
+                    {simulatedAlgo}
                   </span>
                 </div>
 
@@ -516,36 +668,33 @@ const SimulationPage: React.FC = () => {
                   <div>
                     <p className="text-blue-700">Net Profit</p>
                     <p className="text-lg font-bold text-slate-900">
-                      ₹{simulated.totalProfit.toLocaleString()}
+                      ₹{Math.round(simulatedKpis.profit).toLocaleString()}
                     </p>
                   </div>
                   <div>
                     <p className="text-blue-700">Orders Packed</p>
                     <p className="text-lg font-bold text-slate-900">
-                      {simulated.packedStops.length} / {CANDIDATE_ORDERS.length}
+                      {simulatedKpis.packedCount} / {simulatedKpis.packedCount + simulatedKpis.rejectedCount}
                     </p>
                   </div>
                   <div>
                     <p className="text-blue-700">Avg. Utilization</p>
-                    <p className="text-sm font-bold text-slate-900">
-                      {simulatedAvgUtil.toFixed(1)}%
-                    </p>
+                    <p className="text-sm font-bold text-slate-900">{simulatedAvgUtil.toFixed(1)}%</p>
                   </div>
                   <div>
                     <p className="text-blue-700">Distance / Fuel</p>
                     <p className="text-sm font-bold text-slate-900">
-                      {simulated.totalDistanceKm} km · ₹{simulated.estimatedFuelCost.toLocaleString()}
+                      {simulatedKpis.distanceKm} km · ₹{Math.round(simulatedKpis.fuelCost).toLocaleString()}
                     </p>
                   </div>
                 </div>
               </div>
             </div>
 
-            {/* Extra Fuel Delta row */}
             <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 text-xs text-slate-600">
               <span>
-                Weight Util: <strong className="text-slate-900">{simulated.weightUtilizationPct}%</strong> · Volume Util:{' '}
-                <strong className="text-slate-900">{simulated.volumeUtilizationPct}%</strong>
+                Weight Util: <strong className="text-slate-900">{simulatedKpis.weightUtilPct}%</strong> · Volume Util:{' '}
+                <strong className="text-slate-900">{simulatedKpis.volumeUtilPct}%</strong>
               </span>
               <div className="flex items-center gap-2">
                 <span>Fuel Cost Delta:</span>
@@ -554,23 +703,15 @@ const SimulationPage: React.FC = () => {
             </div>
           </div>
 
-          {/* Recharts Comparison Bar Chart */}
           <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 shadow-sm">
             <div className="mb-4">
-              <h3 className="text-base font-bold text-slate-900">
-                Financial & Penalty Impact Comparison
-              </h3>
-              <p className="text-xs text-slate-600">
-                Baseline vs. Simulated breakdown (in INR ₹)
-              </p>
+              <h3 className="text-base font-bold text-slate-900">Financial & Penalty Impact Comparison</h3>
+              <p className="text-xs text-slate-600">Baseline vs. Simulated breakdown (in INR ₹)</p>
             </div>
 
             <div className="h-64 w-full">
               <ResponsiveContainer width="100%" height="100%">
-                <BarChart
-                  data={chartData}
-                  margin={{ top: 8, right: 12, left: 4, bottom: 0 }}
-                >
+                <BarChart data={chartData} margin={{ top: 8, right: 12, left: 4, bottom: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
                   <XAxis
                     dataKey="metric"
@@ -584,18 +725,8 @@ const SimulationPage: React.FC = () => {
                   />
                   <Tooltip content={<ComparisonTooltip />} />
                   <Legend wrapperStyle={{ fontSize: '12px' }} />
-                  <Bar
-                    dataKey="Baseline"
-                    fill="#94a3b8"
-                    radius={[6, 6, 0, 0]}
-                    maxBarSize={40}
-                  />
-                  <Bar
-                    dataKey="Simulated"
-                    fill="#2563eb"
-                    radius={[6, 6, 0, 0]}
-                    maxBarSize={40}
-                  />
+                  <Bar dataKey="Baseline" fill="#94a3b8" radius={[6, 6, 0, 0]} maxBarSize={40} />
+                  <Bar dataKey="Simulated" fill="#2563eb" radius={[6, 6, 0, 0]} maxBarSize={40} />
                 </BarChart>
               </ResponsiveContainer>
             </div>
@@ -611,7 +742,7 @@ const SimulationPage: React.FC = () => {
               Saved Simulation Snapshots ({snapshots.length})
             </h3>
             <p className="text-xs text-slate-600">
-              Save parameter presets to compare scenarios side-by-side
+              Persisted parameter scenarios in MongoDB (or Demo state when offline)
             </p>
           </div>
         </div>
@@ -626,10 +757,7 @@ const SimulationPage: React.FC = () => {
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
             {snapshots.map(snap => (
-              <div
-                key={snap.id}
-                className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-3"
-              >
+              <div key={snap.id} className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-3">
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <p className="text-xs font-mono font-bold text-blue-700">
@@ -659,7 +787,7 @@ const SimulationPage: React.FC = () => {
 
                 <div className="flex items-center justify-between text-xs pt-2 border-t border-slate-200 text-slate-700">
                   <span>
-                    Simulated Net: <strong>₹{snap.simulatedProfit.toLocaleString()}</strong>
+                    Simulated Net: <strong>₹{Math.round(snap.simulatedProfit).toLocaleString()}</strong>
                   </span>
                   <span className="font-semibold text-indigo-700">
                     {snap.packedCount} drops ({snap.algorithmUsed})
